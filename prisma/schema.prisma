@@ -1,0 +1,111 @@
+// FitFinder Prisma schema
+// ---------------------------------------------------------------------------
+// Configured for PostgreSQL (e.g. Neon) for production on Vercel.
+//   - DATABASE_URL: the pooled connection string (used by the app at runtime).
+//   - DIRECT_URL:   the direct (non-pooled) string (used by migrations/db push).
+// Both are provided by Neon. See DEPLOY.md.
+//
+// The schema stays portable: `type` is a validated String (not a native enum)
+// and the comparison-relevant data is stored as JSON strings, so it runs on
+// SQLite or Postgres unchanged. (You can later promote those columns to `Json`
+// for jsonb if you want richer querying — adjust the marshalling in
+// src/lib/brand.ts and src/lib/data.ts if you do.)
+//
+// One generic `Brand` model is reused for gyms, meal-prep services and apps.
+// The flexible, comparison-relevant data (pricing, features, coverage, metrics)
+// lives in JSON columns so we can add new categories without migrations.
+//
+// `Comparison` stores a generated head-to-head between two brands. The AI
+// engine (see src/lib/ai) populates the pros/cons/table/summary/verdict fields.
+// ---------------------------------------------------------------------------
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// BrandType values: "gym" | "meal_prep" | "app".
+// (SQLite has no native enums, so this is a String validated in the app layer
+// via src/lib/validation.ts. On Postgres you could promote this back to an enum.)
+
+/// A comparable product: a gym chain, a meal-prep service or a fitness app.
+model Brand {
+  id          String  @id @default(cuid())
+  name        String
+  /// "gym" | "meal_prep" | "app"
+  type        String
+  /// URL-safe identifier, e.g. "puregym". Used in routes and comparison slugs.
+  slug        String  @unique
+  websiteUrl  String?
+  logoUrl     String?
+  description String
+
+  // --- Flexible, comparison-relevant data (typed in src/lib/types.ts) ---
+  // SQLite has no JSON type, so these are stored as serialised JSON strings.
+  // src/lib/brand.ts (toBrandView) parses them back into typed objects; the
+  // write paths JSON.stringify before saving. On Postgres these can become Json.
+
+  /// PricingInfo (JSON string): currency, headline "from" price and plans.
+  pricingInfo String
+  /// Features (JSON string): a list of { label, value } rows for the table.
+  features    String
+  /// Coverage (JSON string): locations / delivery areas / platforms.
+  coverage    String
+  /// Metrics (JSON string): macros (meal prep) or product stats (apps).
+  metrics     String?
+
+  affiliateLink String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // A brand can appear on either side of many comparisons.
+  comparisonsAsA Comparison[] @relation("BrandA")
+  comparisonsAsB Comparison[] @relation("BrandB")
+
+  @@index([type])
+}
+
+/// A generated head-to-head comparison between two brands of the same type.
+model Comparison {
+  id   String @id @default(cuid())
+  /// "gym" | "meal_prep" | "app"
+  type String
+
+  brandAId String
+  brandBId String
+  brandA   Brand  @relation("BrandA", fields: [brandAId], references: [id], onDelete: Cascade)
+  brandB   Brand  @relation("BrandB", fields: [brandBId], references: [id], onDelete: Cascade)
+
+  /// e.g. "puregym-vs-jd-gyms" — always built from the two brand slugs in order.
+  slug  String @unique
+  title String
+
+  summary String
+  verdict String
+
+  /// JSON string of string[] — pros/cons for each brand.
+  prosA String
+  consA String
+  prosB String
+  consB String
+
+  /// JSON string of ComparisonRow[] — the feature-by-feature table.
+  comparisonTable String
+
+  /// Whether the content was produced by the AI engine or the raw-data fallback.
+  source String @default("ai")
+
+  lastGeneratedAt DateTime @default(now())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Guarantee one comparison per ordered brand pair.
+  @@unique([brandAId, brandBId])
+  @@index([type])
+}
